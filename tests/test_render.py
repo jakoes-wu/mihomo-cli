@@ -85,6 +85,18 @@ def test_tun_and_suspended(paths):
     assert "tun" not in cfg2 and "dns" not in cfg2
 
 
+def test_foreign_dns_direct_and_via_proxy(paths):
+    """国外上游直连、经 PROXY 组各一份（fix-foreign-dns-timeout）：少了后者国内每次多等 5 秒，少了前者节点坏时解析不了。"""
+    cfg = render.render(_state("subscription", tun=True), paths)
+    dns = cfg["dns"]
+    direct = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]
+    assert dns["nameserver"] == direct + [url + "#PROXY" for url in direct]
+    assert "PROXY" in [g["name"] for g in cfg["proxy-groups"]]
+    # 节点域名与国内域名的上游不能经代理：前者会循环依赖，后者会绕道国外。
+    others = dns["default-nameserver"] + dns["proxy-server-nameserver"] + dns["nameserver-policy"]["geosite:cn,private"]
+    assert others and not any("#" in url for url in others)
+
+
 def test_mirror_geox(paths):
     st = _state("subscription", mirror="http://10.0.0.2")
     cfg = render.render(st, paths)
