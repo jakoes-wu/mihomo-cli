@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 - 2026-12-26
 
 - Fix every request to a foreign site taking about 5 extra seconds in rule mode with TUN on, on networks that
   can't reach 1.1.1.1 / 8.8.8.8 directly (such as mainland China): these DNS servers are now queried both
