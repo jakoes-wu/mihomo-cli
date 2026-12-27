@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Fix every request to a foreign site taking about 5 extra seconds in rule mode with TUN on, on networks that
+  can't reach 1.1.1.1 / 8.8.8.8 directly (such as mainland China): these DNS servers are now queried both
+  directly and through the current node, and the first answer wins. In direct mode, too, these DNS queries are
+  also sent through the current node; they are encrypted (DoH). Domestic sites missing from the built-in domain
+  list now go direct when DNS returns a mainland China IP. Those that give visitors abroad an overseas CDN address
+  still use the proxy, as before.
+- With TUN on, UDP to foreign domains now works in global mode and through fixed node ports on such networks
+  (if the node supports UDP); it used to fail because the domain could not be resolved.
+- If you use TUN, run `mihomo-cli doctor --fix` after upgrading, so the core loads the new DNS settings. Until
+  then `doctor` may report the config as out of date and fixed node ports as taken. If foreign sites are still
+  slow afterwards (this happens when you switched modes between upgrading and running it), also run
+  `mihomo-cli service restart`. Disconnect any other VPN that has its own TUN device first and reconnect it
+  after the restart: TUN is suspended when the service starts while such a device exists.
+
 ## 0.2.0 - 2026-11-04
 
 - Fixed node ports: `mihomo-cli port add <port> <link>` opens an extra local port (127.0.0.1, HTTP and
