@@ -4,7 +4,7 @@
 前置条件：在本仓库 git 工作区里运行；python3.8+，不装第三方库。只读，不改文件。
 检查：
   1. IPv4 只允许回环、文档专用网段、fake-ip 网段、公共 DNS 和测试里固定用的几个占位地址，其余都算问题；
-  2. 节点链接（测试里 ss://a@1.2.3.4:1 这种短占位除外）、UUID、私钥、邮箱、别人电脑上的用户目录；
+  2. 公网 IPv6、带令牌的订阅地址、节点链接（测试里 ss://a@1.2.3.4:1 这种短占位除外）、UUID、私钥、邮箱、别人电脑上的用户目录；
   3. 本地黑名单（可选）：~/.config/ai-toolkit-dev/denylist，每行一个词，不分大小写。名单放在仓库外，提交它等于公开它。
 命中只打印位置和类别，不打印内容，免得日志自己泄密。
 
@@ -35,23 +35,26 @@ OK_NETS = [ipaddress.ip_network(n) for n in (
 # 加扫描之前的提交早已公开、改不回来，历史扫描从它之后开始；往后挪会漏查新提交
 BASELINE = "5cc03566886db8833a18796c02899dd9e96d503b"
 IPV4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.]*\d)")
+# 只找 2 或 3 开头的公网段，免得把时间、C++ 的 :: 之类当成地址
+# re.A：中文也算“单词字符”，不加的话紧跟在中文后面的地址、链接会漏掉
+IPV6 = re.compile(r"(?<![\w:])[23][0-9a-f]{3}:[0-9a-f:]*[0-9a-f:](?![\w:])", re.I | re.A)
 RULES = [
+    ("订阅地址", re.compile(r"https?://\S*(?:[?&](?:token|key|secret|password|uuid)=|/(?:sub|subscribe|s)/)[\w%-]{8,}", re.I | re.A)),
     ("节点链接", re.compile(
         # 凭据不超过 4 个字符、主机是 IP 或不带点的名字，才当作测试占位；真实凭据远比这长，IP 另由上面的名单把关
         r"\b(?:vless|vmess|trojan|ssr?|hysteria2?|hy2|tuic)://"
-        r"(?!\w{1,4}@(?:\d{1,3}(?:\.\d{1,3}){3}|\w+):\d)[\w%]", re.I)),
-    ("UUID", re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I)),
+        r"(?!\w{1,4}@(?:\d{1,3}(?:\.\d{1,3}){3}|\w+):\d)[\w%]", re.I | re.A)),
+    ("UUID", re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I | re.A)),
     ("私钥", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")),
     # noreply@github.com 是 GitHub 自己的公用地址，它为合并请求自动生成的提交都用这个，不算个人信息
-    ("邮箱", re.compile(r"\b(?!noreply@github\.com\b)[\w.+-]+@(?!users\.noreply\.github\.com\b|example\.com\b)[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b", re.I)),
-    ("用户目录", re.compile(r"/(?:Users|home)/(?!you\b|u\b|runner\b|Shared\b)\w+")),
+    ("邮箱", re.compile(r"\b(?!noreply@github\.com(?!\.?[\w-]))[\w.+-]+@(?!(?:users\.noreply\.github|example)\.com(?!\.?[\w-]))[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b", re.I | re.A)),
+    ("用户目录", re.compile(r"/(?:Users|home)/(?!you\b|u\b|runner\b|Shared\b)\w+", re.A)),
 ]
 # 仓库地址里的用户名本来就是公开的，不算个人标识
 PUBLIC_WORDS = re.compile(r"jakoes-wu", re.I)
 
 
 def findings(text, deny):
-    text = PUBLIC_WORDS.sub("", text)
     for m in IPV4.finditer(text):
         try:
             ip = ipaddress.ip_address(m.group())
@@ -62,7 +65,13 @@ def findings(text, deny):
     for name, rule in RULES:
         if rule.search(text):
             yield name
-    low = text.lower()
+    for m in IPV6.finditer(text):
+        try:
+            if ipaddress.IPv6Address(m.group()).is_global:
+                yield "IPv6 地址"
+        except ValueError:
+            continue
+    low = PUBLIC_WORDS.sub("", text).lower()
     if any(w in low for w in deny):
         yield "本地黑名单词"
 
@@ -75,11 +84,19 @@ def git(*args):
     return r.stdout.decode("utf-8", "replace")
 
 
-def file_lines(paths):
+def index_blob(path):
+    # 查暂存区里的内容：暂存之后又改过的文件，要提交的是暂存的那份，不是磁盘上的
+    r = subprocess.run(["git", "cat-file", "blob", ":" + path], capture_output=True)
+    if r.returncode:
+        raise FileNotFoundError(path)     # 子模块、合并冲突中的文件没有这份内容
+    return r.stdout
+
+
+def file_lines(paths, read=lambda p: Path(p).read_bytes()):
     for p in paths:
         yield str(p), str(p)          # 文件名本身也要查
         try:
-            data = Path(p).read_bytes()
+            data = read(p)
         except (FileNotFoundError, IsADirectoryError):
             continue
         if b"\0" in data[:8000]:
@@ -90,21 +107,29 @@ def file_lines(paths):
 
 
 def history_lines(rev):
+    if git("cat-file", "-t", rev).strip() == "tag":
+        # 带说明的标签有自己的作者邮箱和说明，git log 只看得到它指向的提交
+        for line in git("cat-file", "tag", rev).splitlines():
+            yield f"标签 {rev[:7]}", line
     revs = [rev, "^" + BASELINE, "--"]
-    for line in git("log", "--format=%h%x09%an <%ae> %cn <%ce>", *revs).splitlines():
-        sha, who = line.split("\t", 1)
-        yield f"{sha} 作者", who
+    # 说明和改动分两次读：说明里也可能有以 - 或 diff --git 开头的行，混在一起会被当成改动而漏查
+    sha = "?"
+    for line in git("log", "-s", "--format=%x00%h%x09%an <%ae> %cn <%ce>%n%B", *revs).splitlines():
+        if line.startswith("\0"):
+            sha, who = line[1:].split("\t", 1)
+            yield f"{sha} 作者", who
+        else:
+            yield f"{sha} 提交说明", line
     where = "?"
-    in_diff = False     # 提交说明里也会有以 - 开头的列表行，那些要查
-    for line in git("log", "-p", "-U0", "--no-renames", "--no-textconv", "--format=commit %h%n+%B", *revs).splitlines():
-        if re.match(r"commit [0-9a-f]+$", line):
-            where = line[7:] + " 提交说明"
-            in_diff = False
-        elif in_diff and line.startswith("-"):
+    # -m：合并提交也逐个父提交展开，否则解决冲突时写进去的内容看不到
+    for line in git("log", "-p", "-m", "-U0", "--no-renames", "--no-textconv", "--format=%x00%h", *revs).splitlines():
+        if line.startswith("\0"):
+            sha = line[1:]
+            continue
+        if line.startswith("-"):
             continue    # 被删掉的行在加进来的那次提交里已经查过；这里再报会拦住清理旧内容的提交
-        elif line.startswith("diff --git "):
-            where = where.split()[0] + " " + line.rsplit(" b/", 1)[-1]
-            in_diff = True
+        if line.startswith("diff --git "):
+            where = sha + " " + line.rsplit(" b/", 1)[-1]
         yield where, line
 
 
@@ -127,7 +152,7 @@ def main():
         lines = history_lines(a.history)
     else:
         os.chdir(git("rev-parse", "--show-toplevel").strip())
-        lines = file_lines(p for p in git("ls-files", "--cached", "-z").split("\0") if p)
+        lines = file_lines((p for p in git("ls-files", "--cached", "-z").split("\0") if p), index_blob)
     bad = 0
     n = 0
     for where, text in lines:
