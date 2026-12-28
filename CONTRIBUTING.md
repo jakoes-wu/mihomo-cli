@@ -18,7 +18,9 @@ Thanks for your interest in mihomo-cli!
 - Platform differences belong in `src/mihomo_cli/platform/`.
 - User-facing text lives in `src/mihomo_cli/i18n.py` as a Chinese / English pair; add both.
 - Never commit real IPs, subscription URLs, node links or keys. Use example addresses such as
-  `203.0.113.x` in tests, docs and the demo.
+  `203.0.113.x` in tests, docs and the demo. CI scans files, commit messages and author emails for these;
+  run `git config core.hooksPath .githooks` once per clone to scan before each commit and push. Commit with
+  your GitHub `noreply` email address.
 
 ### Development
 
@@ -65,7 +67,9 @@ If the commands shown in the demo change, regenerate the images on macOS with
   用 `save_state()` / `write_config()`。不要另写一套写 `state.yaml` 或 `config.yaml` 的方法。
 - 平台差异放在 `src/mihomo_cli/platform/`。
 - 面向用户的文字放在 `src/mihomo_cli/i18n.py`，中英成对，两种都要写。
-- 不要提交真实 IP、订阅地址、节点链接或密钥。测试、文档和演示里用 `203.0.113.x` 这类示例地址。
+- 不要提交真实 IP、订阅地址、节点链接或密钥。测试、文档和演示里用 `203.0.113.x` 这类示例地址。CI 会扫描文件、
+  提交说明和作者邮箱；每个克隆运行一次 `git config core.hooksPath .githooks`，提交和推送前就会先在本机扫描。
+  提交时请用 GitHub 的 `noreply` 匿名邮箱。
 
 ### 开发
 

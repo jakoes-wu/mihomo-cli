@@ -9,7 +9,7 @@
 - 动画内容“用程序真实输出”：脚本运行真正的 mihomo-cli，接测试用假内核与虚构节点，抓取界面输出再绘制成 GIF；
 - 同时做“三行用法示例”“分享预览图”“中英两份 README 同步”。
 
-multi-claude 的现成做法（只读参考，`/Users/jakoes/VSCodeProjects/ai/multi-claude`）：
+multi-claude 的现成做法（只读参考，`multi-claude` 仓库）：
 
 - `README.md:1-24`：标题 → 语言切换 → 5 个徽章（release / CI / PyPI / Python / License）→ 简介 → 三行 `sh` 示例 → `docs/assets/demo.gif`（raw.githubusercontent 绝对地址）→ `<sub>` 说明演示数据是示例；
 - `scripts/make-assets.py`（208 行）：临时 HOME 里实际运行程序抓输出，用 Pillow + macOS Menlo/Helvetica 字体逐帧绘制终端样式 GIF（深色背景、标题栏三个圆点、提示符逐字打出），并生成 1280×640 的 `social-preview.png`；支持 `--out`、`--print`、`-h`。

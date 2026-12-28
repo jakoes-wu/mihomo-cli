@@ -1,0 +1,12 @@
+#!/bin/sh
+# 提交前隐私扫描：查已跟踪和已暂存的文件，以及这次提交要用的邮箱。
+# 前置条件：python3；由 git 调用，启用方法 git config core.hooksPath .githooks
+set -e
+python3 scripts/check_public.py
+# 邮箱一旦推到公开仓库就收不回来，所以在提交时就拦
+for who in "$(git var GIT_AUTHOR_IDENT)" "$(git var GIT_COMMITTER_IDENT)"; do
+  case "$who" in
+    *"@users.noreply.github.com>"*) ;;
+    *) echo "[不通过] 提交邮箱不是 GitHub 匿名邮箱，请先运行 git config user.email <你的 noreply 邮箱>" >&2; exit 1 ;;
+  esac
+done

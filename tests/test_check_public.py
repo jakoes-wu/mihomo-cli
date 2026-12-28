@@ -1,0 +1,135 @@
+"""隐私扫描的自测。样例都是现拼的虚构内容，免得扫描把本文件也报出来。运行：pytest tests/test_check_public.py"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts/check_public.py"
+NOREPLY = "1+t@users.noreply.github.com"
+BAD = {
+    "IPv4 地址": "出口是" + ".".join(["100", "64", "7", "9"]) + "，",
+    "节点链接": "vless" + "://abc",
+    "UUID": "-".join(["0" * 8, "1" * 4, "2" * 4, "3" * 4, "4" * 12]),
+    "私钥": "-----BEGIN " + "RSA PRIVATE KEY-----",
+    "邮箱": "someone" + "@" + "mail.test",
+    "用户目录": "/Users/" + "somebody/x",
+    "本地黑名单词": "前缀Secret-Node后缀",
+}
+
+
+@unittest.skipUnless(SCRIPT.is_file(), "源码包里不带扫描脚本")
+class T(unittest.TestCase):
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.addCleanup(self.t.cleanup)
+        self.d = Path(self.t.name) / "repo"
+        self.d.mkdir()
+        deny = Path(self.t.name) / "deny"
+        deny.write_text("secret-node\n")
+        self.env = {**os.environ, "AI_TOOLKIT_DENYLIST": str(deny)}
+        self.git("init", "-q")
+        # 临时仓库里没有真实的基线提交，另造一个并换进脚本副本；它和它之前的内容应当不查
+        self.put(BAD["UUID"], "old.txt")
+        self.git("commit", "-qm", "baseline")
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.d, text=True).strip()
+        text, n = re.subn(r'^BASELINE = "\w+"', 'BASELINE = "%s"' % base, SCRIPT.read_text("utf-8"), flags=re.M)
+        self.assertEqual(n, 1)
+        self.script = Path(self.t.name) / "check_public.py"
+        self.script.write_text(text, "utf-8")
+        self.git("rm", "-q", "old.txt")
+
+    def git(self, *a, email=NOREPLY):
+        subprocess.run(["git", "-c", "user.name=t", "-c", f"user.email={email}", *a], cwd=self.d, check=True, capture_output=True)
+
+    def scan(self, *a):
+        r = subprocess.run([sys.executable, str(self.script), *a], cwd=self.d, env=self.env, capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    def put(self, text, name="a.txt"):
+        (self.d / name).write_text(text, "utf-8")
+        self.git("add", "-A")
+
+    def test_clean(self):
+        self.put("127.0.0.1 203.0.113.5 198.18.0.1/16 版本 1.2.3 https://example.com /Users/you/x a@example.com")
+        self.git("commit", "-qm", "ok")
+        for a in ([], ["--history"], ["--path", str(self.d)]):
+            self.assertEqual(self.scan(*a)[0], 0, self.scan(*a)[1])
+
+    def test_each_kind(self):
+        for kind, text in BAD.items():
+            with self.subTest(kind):
+                self.put(text)
+                rc, out = self.scan()
+                self.assertEqual(rc, 1)
+                self.assertIn(kind, out)
+                self.assertNotIn(text, out)
+
+    def test_link_placeholder(self):
+        scheme = "vless" + "://"
+        self.put(scheme + "u1@203.0.113.5:443#n")
+        self.assertEqual(self.scan()[0], 0)
+        for link in ("longcred@203.0.113.5:443", "u" + "@node.example.net:443", "Y2hhY2hh"):
+            with self.subTest(link):
+                self.put(scheme + link)
+                self.assertIn("节点链接", self.scan()[1])
+
+    def test_history_of_given_commit(self):
+        self.put("干净")
+        self.git("commit", "-qm", "1")
+        self.put(BAD["UUID"])
+        self.git("commit", "-qm", "2")
+        self.assertEqual(self.scan("--history", "HEAD~1")[0], 0)
+        self.assertEqual(self.scan("--history", "HEAD")[0], 1)
+        self.assertEqual(self.scan("--history", "nosuch")[0], 2)
+
+    def test_hooks_block(self):
+        hooks = SCRIPT.parent.parent / ".githooks"
+        (self.d / "scripts").mkdir()
+        shutil.copy(str(self.script), str(self.d / "scripts/check_public.py"))
+        remote = Path(self.t.name) / "remote.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "ok")
+        self.git("config", "core.hooksPath", str(hooks))
+
+        def run(*a, email=NOREPLY):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=" + email, *a],
+                                  cwd=self.d, env=self.env, capture_output=True).returncode
+        self.assertEqual(run("push", "-q", str(remote), "HEAD:refs/heads/x"), 0)
+        self.put(BAD["UUID"])
+        self.assertNotEqual(run("commit", "-qm", "bad"), 0)
+        self.put("干净")
+        self.assertNotEqual(run("commit", "-qm", "bad author", email=BAD["邮箱"]), 0)
+        self.assertEqual(run("commit", "-qm", "ok"), 0)
+        self.assertEqual(run("commit", "--allow-empty", "-qm", BAD["本地黑名单词"]), 0)
+        self.assertNotEqual(run("push", "-q", str(remote), "HEAD:refs/heads/x"), 0)
+        self.assertEqual(run("push", "-q", str(remote), ":refs/heads/x"), 0)
+
+    def test_history_keeps_deleted(self):
+        self.put(BAD["UUID"])
+        self.git("commit", "-qm", "1")
+        self.put("干净")
+        self.git("commit", "-qm", "2")
+        self.assertEqual(self.scan()[0], 0)
+        self.assertEqual(self.scan("--history")[0], 1)
+
+    def test_message_and_author(self):
+        self.put("干净")
+        self.git("commit", "-qm", BAD["本地黑名单词"])
+        self.assertIn("提交说明", self.scan("--history")[1])
+        self.git("commit", "--amend", "-qm", "标题\n\n- " + BAD["本地黑名单词"])
+        self.assertIn("提交说明", self.scan("--history")[1])
+        self.git("commit", "--amend", "-qm", "ok", "--reset-author", email=BAD["邮箱"])
+        self.assertIn("作者", self.scan("--history")[1])
+        self.git("commit", "--amend", "-qm", "ok", "--reset-author", email="noreply" + "@" + "github.com")
+        self.assertNotIn("邮箱", self.scan("--history")[1])
+        self.git("commit", "--amend", "-qm", "ok", "--reset-author", email="me.noreply" + "@" + "github.com")
+        self.assertIn("邮箱", self.scan("--history")[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
