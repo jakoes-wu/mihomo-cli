@@ -215,7 +215,7 @@ deadline = time.monotonic() + DNS_APPLY_WAIT_SEC
 | M-06 | 本机 | `ruff` 与全量测试 | 全部通过 |
 | M-09 | 编译机（先于 M-07，此时 D13 仍是失败现状） | `ssh <编译机> '<临时环境>/bin/python -m mihomo_cli --lang en --home ~/.local/share/mihomo-cli doctor --fix'`（无 `-t`） | D13 显示 `[fix failed]` 与 `a sudo password is needed but there is no terminal` 一行；系统状态未变 |
 | M-13 | 编译机 | `journalctl -u mihomo-cli -b _UID=0 -n 200 --no-pager -o cat` 以安装用户执行 | 输出含本次开机的 `[tun] dns-apply` 行，不含内核日志 |
-| M-07 | 编译机，临时环境（`/home/unitree/tmp/<任务>-<时间戳>/` 下用快照建 venv，不动已装的 0.1.2） | §5 假 `ip` 复现：N=5 秒；先用已装 0.1.2 跑一次，再用临时环境跑一次；再把 N 设为 60 用临时环境跑；最后 N=0 用临时环境跑一次 | 0.1.2 立即 `ERROR no default route interface`；修复版约 5 秒后 `default route ready` + `takeover iface=wlp0s20f3` 退出 0；N=60 时约 25 秒后打新 ERROR 行退出 1，且输出里 ERROR 行是最后一条 dns-apply 行；最后一次接管成功，doctor 14 项通过 |
+| M-07 | 编译机，临时环境（`~/tmp/<任务>-<时间戳>/` 下用快照建 venv，不动已装的 0.1.2） | §5 假 `ip` 复现：N=5 秒；先用已装 0.1.2 跑一次，再用临时环境跑一次；再把 N 设为 60 用临时环境跑；最后 N=0 用临时环境跑一次 | 0.1.2 立即 `ERROR no default route interface`；修复版约 5 秒后 `default route ready` + `takeover iface=wlp0s20f3` 退出 0；N=60 时约 25 秒后打新 ERROR 行退出 1，且输出里 ERROR 行是最后一条 dns-apply 行；最后一次接管成功，doctor 14 项通过 |
 | M-08 | 编译机真机开机 | 不执行（§13 问题 3 用户决定不做） | — |
 | M-10 | 编译机 | 收尾：已装 0.1.2 的服务未被改动，`systemctl is-active mihomo-cli`、`mihomo-cli doctor` 14 项通过，临时目录已删 | 通过 |
 

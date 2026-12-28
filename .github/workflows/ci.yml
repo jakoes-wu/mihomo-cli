@@ -11,6 +11,15 @@ permissions:
   contents: read
 
 jobs:
+  privacy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 要逐个提交查，浅克隆会找不到起点提交
+      - run: python3 scripts/check_public.py
+      - run: python3 scripts/check_public.py --history
+
   lint:
     runs-on: ubuntu-24.04
     steps:
@@ -19,7 +28,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install ruff
-      - run: ruff check src tests
+      - run: ruff check src tests scripts/check_public.py
       - name: README links
         # README.md 同时是 PyPI 项目页的正文，PyPI 上相对链接会 404，所以只允许完整 URL 和页内锚点。
         run: |
