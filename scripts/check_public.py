@@ -12,7 +12,7 @@
   python3 scripts/check_public.py              扫描已跟踪和已暂存的文件
   python3 scripts/check_public.py --history [提交 [远端分支或标签名]]
                                                扫描该提交或标签里 BASELINE 之后的改动、提交说明、作者邮箱和标签说明；给了名字就连名字一起查；
-                                               不给提交时扫描本机所有分支和标签
+                                               不给提交时扫描本机所有分支和标签，指向 BASELINE 及更早提交的除外
   python3 scripts/check_public.py --path 目录  扫描任意目录（如下载回来的日志）
 提交和推送前自动扫描（每个克隆运行一次）：git config core.hooksPath .githooks
 退出码：0 通过；1 发现问题；2 参数或环境错误。
@@ -137,6 +137,7 @@ def history_lines(rev=None, name=""):
     if rev:
         refs = [f"{git('cat-file', '-t', rev).strip()} {git('rev-parse', rev).strip()} {name}"]
     else:
+        # 旧标签早已公开，不排除会一直报；以后打在旧提交上的新标签、新分支名，靠推送前的检查拦
         refs = git("for-each-ref", "--no-merged=" + BASELINE, "--format=%(objecttype) %(objectname) %(refname)").splitlines()
     for ref in refs:
         kind, sha, name = ref.split(" ", 2)

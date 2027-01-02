@@ -37,6 +37,7 @@ class T(unittest.TestCase):
         # 临时仓库里没有真实的基线提交，另造一个并换进脚本副本；它和它之前的内容应当不查
         self.put(BAD["UUID"], "old.txt")
         self.git("commit", "-qm", "baseline")
+        self.git("tag", "-am", BAD["本地黑名单词"], "old")
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.d, text=True).strip()
         text, n = re.subn(r'^BASELINE = "\w+"', 'BASELINE = "%s"' % base, SCRIPT.read_text("utf-8"), flags=re.M)
         self.assertEqual(n, 1)
