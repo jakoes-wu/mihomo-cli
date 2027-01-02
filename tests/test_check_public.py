@@ -37,6 +37,7 @@ class T(unittest.TestCase):
         # 临时仓库里没有真实的基线提交，另造一个并换进脚本副本；它和它之前的内容应当不查
         self.put(BAD["UUID"], "old.txt")
         self.git("commit", "-qm", "baseline")
+        self.git("tag", "-am", BAD["本地黑名单词"], "old")
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.d, text=True).strip()
         text, n = re.subn(r'^BASELINE = "\w+"', 'BASELINE = "%s"' % base, SCRIPT.read_text("utf-8"), flags=re.M)
         self.assertEqual(n, 1)
@@ -71,13 +72,58 @@ class T(unittest.TestCase):
                 self.assertNotIn(text, out)
 
     def test_near_misses(self):
-        self.put("2001:db8::1 ::1 12:30:45 std::map https://example.com/?token=x a@example.com. jakoes-wu")
+        self.put("2001:db8::1 ::1 12:30:45 std::map https://example.com/?token=x a@example.com. jakoes-wu /Users/you中文")
         self.assertEqual(self.scan()[0], 0, self.scan()[1])
         for text in ("a@example.com" + ".evil.org", "noreply@github.com" + ".evil.org", "jakoes-wu@" + "mail.test",
-                     "/Users/" + "jakoes-wu/x"):
+                     "/Users/" + "jakoes-wu/x", "/Users/" + "张三/x", "/Users/" + "your/x"):
             with self.subTest(text):
                 self.put(text)
                 self.assertEqual(self.scan()[0], 1)
+
+    def test_other_spellings(self):
+        ip6 = ":".join(["2606", "4700", "", "1111"])
+        full = ":".join(["2606", "4700", "1", "2", "3", "4", "5", "6"])
+        enc = "https%3A%2F%2F" + "s.test"
+        cases = {
+            "邮箱": ["张三@" + "mail.test", "jos\u00e9@" + "mail.test", "zhang@" + "公司.cn"],
+            "节点链接": ["trojan" + "://密码@h"],
+            "IPv6 地址": ["ping " + ip6 + ": timeout", "IPv6:" + ip6, "addr:" + ip6 + ",", full + ":443", full,
+                        "ip_" + ip6, "\\n" + ip6, "[" + ip6 + "]:443", ip6 + "/64", ip6 + ".", ip6 + "%en0", ip6 + ":52000"],
+            "订阅地址": [
+                "https://h.test/sub?target=clash&url=" + enc + "%2Fapi%3Ftoken" + "%3Dabcdef123456",
+                "clash://install-config?url=" + enc + "%2Fsub" + "%2Fabcdef123456",
+                "https://s.test/link" + "/abcdef1234567890?mu=2", "https://s.test/a?access_token" + "=abcdef123456",
+                "https://s.test/a?x=1&amp;token" + "=abcdef123456", "https://s.test/a?token" + "=ab.cdefghijk",
+                "https:\\/\\/s.test\\/a?x=1\\u0026token" + "=abcdef123456"],
+        }
+        for kind, texts in cases.items():
+            for text in texts:
+                with self.subTest(text):
+                    self.put(text)
+                    self.assertIn(kind, self.scan()[1])
+        # 这些不是公网地址，不能误拦
+        self.put("fe80::" + full[:14] + " ::" + ip6[:9] + " 2027:01:02 2001:db8::1: x https://example.com/docs/link/getting-started.html"
+                 " https://github.com/o/r/blob/main/link/README.md")
+        self.assertEqual(self.scan()[0], 0, self.scan()[1])
+
+    def test_history_odd_line_breaks(self):
+        for sep in "\r", "\f", "\u2028":
+            with self.subTest(repr(sep)):
+                self.put("x" + sep + "- " + BAD["UUID"])
+                self.git("commit", "-qm", "1")
+                self.assertEqual(self.scan("--history", "HEAD")[0], 1)
+                self.git("update-ref", "-d", "HEAD")
+
+    def test_history_ignores_git_config(self):
+        self.put(BAD["UUID"])
+        self.put("干净", "secret-node中文.txt")
+        self.git("update-ref", "-d", "HEAD")     # 让下面成为没有父提交的第一个提交
+        self.git("commit", "-qm", "1")
+        for k, v in ("color.ui", "always"), ("log.showRoot", "false"):
+            self.git("config", k, v)
+        out = self.scan("--history")[1]
+        self.assertIn("UUID", out)
+        self.assertIn("本地黑名单词", out)
 
     def test_scans_staged_content(self):
         self.put(BAD["UUID"])
@@ -93,6 +139,24 @@ class T(unittest.TestCase):
         self.assertIn("标签", self.scan("--history", "v2")[1])
         self.git("tag", "-am", "ok", "v3", email=BAD["邮箱"])
         self.assertIn("邮箱", self.scan("--history", "v3")[1])
+        # 不给提交时，所有标签都要查到
+        out = self.scan("--history")[1]
+        self.assertRegex(out, "标签 .*本地黑名单词")
+        self.assertRegex(out, "标签 .*邮箱")
+        self.git("tag", BAD["本地黑名单词"])
+        out = self.scan("--history")[1]
+        self.assertIn("分支或标签名", out)
+        self.assertNotIn(BAD["本地黑名单词"], out)
+
+    def test_history_covers_other_branches(self):
+        self.put("干净")
+        self.git("commit", "-qm", "1")
+        self.git("checkout", "-qb", "side")
+        self.put(BAD["UUID"])
+        self.git("commit", "-qm", "2")
+        self.git("checkout", "-q", "-")
+        self.assertEqual(self.scan("--history", "HEAD")[0], 0)
+        self.assertEqual(self.scan("--history")[0], 1)
 
     def test_merge_resolution(self):
         self.put("干净")
@@ -106,6 +170,7 @@ class T(unittest.TestCase):
         self.git("commit", "-qm", "merge")
         self.git("rm", "-q", "c.txt")
         self.git("commit", "-qm", "3")
+        self.git("config", "log.diffMerges", "off")
         self.assertEqual(self.scan()[0], 0)
         self.assertEqual(self.scan("--history")[0], 1)
 
@@ -113,7 +178,7 @@ class T(unittest.TestCase):
         scheme = "vless" + "://"
         self.put(scheme + "u1@203.0.113.5:443#n")
         self.assertEqual(self.scan()[0], 0)
-        for link in ("longcred@203.0.113.5:443", "u" + "@node.example.net:443", "Y2hhY2hh"):
+        for link in ("longcred@203.0.113.5:443", "u" + "@node.example.net:443", "Y2hhY2hh", "密码@203.0.113.5:443"):
             with self.subTest(link):
                 self.put(scheme + link)
                 self.assertIn("节点链接", self.scan()[1])
@@ -141,6 +206,7 @@ class T(unittest.TestCase):
             return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=" + email, *a],
                                   cwd=self.d, env=self.env, capture_output=True).returncode
         self.assertEqual(run("push", "-q", str(remote), "HEAD:refs/heads/x"), 0)
+        self.assertNotEqual(run("push", "-q", str(remote), "HEAD:refs/heads/secret-node"), 0)
         self.put(BAD["UUID"])
         self.assertNotEqual(run("commit", "-qm", "bad"), 0)
         self.put("干净")

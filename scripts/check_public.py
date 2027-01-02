@@ -10,8 +10,9 @@
 
 用法：
   python3 scripts/check_public.py              扫描已跟踪和已暂存的文件
-  python3 scripts/check_public.py --history [提交]
-                                               扫描该提交（缺省 HEAD）里 BASELINE 之后的改动、提交说明和作者邮箱
+  python3 scripts/check_public.py --history [提交 [远端分支或标签名]]
+                                               扫描该提交或标签里 BASELINE 之后的改动、提交说明、作者邮箱和标签说明；给了名字就连名字一起查；
+                                               不给提交时扫描本机所有分支和标签，指向 BASELINE 及更早提交的除外
   python3 scripts/check_public.py --path 目录  扫描任意目录（如下载回来的日志）
 提交和推送前自动扫描（每个克隆运行一次）：git config core.hooksPath .githooks
 退出码：0 通过；1 发现问题；2 参数或环境错误。
@@ -36,22 +37,51 @@ OK_NETS = [ipaddress.ip_network(n) for n in (
 BASELINE = "102082613f8f8f704f0d15e015676f3e1ecc278f"
 IPV4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.]*\d)")
 # 只找 2 或 3 开头的公网段，免得把时间、C++ 的 :: 之类当成地址
-# re.A：中文也算“单词字符”，不加的话紧跟在中文后面的地址、链接会漏掉
-IPV6 = re.compile(r"(?<![\w:])[23][0-9a-f]{3}:[0-9a-f:]*[0-9a-f:](?![\w:])", re.I | re.A)
+IPV6 = re.compile(r"(?<![0-9a-f])[23][0-9a-f]{3}:[0-9a-f:]+", re.I)
+# 前面紧挨着“十六进制段 + 冒号”或“::”的，是一个更长地址（如 fe80::）的后半截
+IPV6_TAIL = re.compile(r"(?:(?<![0-9a-z])[0-9a-f]{1,4}|:):$", re.I)
+# 中文也算 \w，直接用 \b 会漏掉紧挨着中文的内容，所以边界只认英文字母和数字；
+# 也不能整条改用 re.A，那样中文用户名、中文密码、中文域名又会漏
+B, E = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
 RULES = [
-    ("订阅地址", re.compile(r"https?://\S*(?:[?&](?:token|key|secret|password|uuid)=|/(?:sub|subscribe|s)/)[\w%-]{8,}", re.I | re.A)),
+    # 一键导入、转换链接里的地址是编码过的：%3A 是 :，%2F 是 /，%3F 是 ?，%26 是 &，%3D 是 =，可能不止编码一次
+    ("订阅地址", re.compile(
+        # JSON 里 / 可能写成 \/，& 可能写成 \u0026
+        r"https?(?::|%(?:25)*3A)(?:\\?/|%(?:25)*2F){2}\S{0,2000}?"
+        r"(?:(?:[?&]|&amp;|\\u0026|%(?:25)*(?:3F|26))(?:access_token|token|key|secret|password|uuid)(?:=|%(?:25)*3D)"
+        r"|(?:/|%(?:25)*2F)(?:sub|subscribe|s)(?:\\?/|%(?:25)*2F))[\w.~%-]{8,}"
+        # link 是常见目录名，后面是一长串字母数字才算，免得误拦普通文档链接
+        r"|https?://\S{0,2000}?/link/[A-Za-z0-9]{12,}(?![\w.-])", re.I)),
     ("节点链接", re.compile(
         # 凭据不超过 4 个字符、主机是 IP 或不带点的名字，才当作测试占位；真实凭据远比这长，IP 另由上面的名单把关
-        r"\b(?:vless|vmess|trojan|ssr?|hysteria2?|hy2|tuic)://"
-        r"(?!\w{1,4}@(?:\d{1,3}(?:\.\d{1,3}){3}|\w+):\d)[\w%]", re.I | re.A)),
-    ("UUID", re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I | re.A)),
+        B + r"(?:vless|vmess|trojan|ssr?|hysteria2?|hy2|tuic)://"
+        r"(?![A-Za-z0-9_]{1,4}@(?:\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_]+):\d)[\w%]", re.I)),
+    ("UUID", re.compile(B + r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}" + E, re.I)),
     ("私钥", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")),
     # noreply@github.com 是 GitHub 自己的公用地址，它为合并请求自动生成的提交都用这个，不算个人信息
-    ("邮箱", re.compile(r"\b(?!noreply@github\.com(?!\.?[\w-]))[\w.+-]+@(?!(?:users\.noreply\.github|example)\.com(?!\.?[\w-]))[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b", re.I | re.A)),
-    ("用户目录", re.compile(r"/(?:Users|home)/(?!you\b|u\b|runner\b|Shared\b)\w+", re.A)),
+    ("邮箱", re.compile(
+        r"\b(?!noreply@github\.com(?!\.?[A-Za-z0-9_-]))[\w.+-]+"
+        r"@(?!(?:users\.noreply\.github|example)\.com(?!\.?[A-Za-z0-9_-]))[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}" + E, re.I)),
+    ("用户目录", re.compile(r"/(?:Users|home)/(?!(?:you|u|runner|Shared)" + E + r")\w+")),
 ]
 # 仓库地址里的用户名本来就是公开的，不算个人标识
 PUBLIC_WORDS = re.compile(r"jakoes-wu", re.I)
+
+
+def public_ipv6(text, m):
+    if IPV6_TAIL.search(text[max(0, m.start() - 6):m.start()]):
+        return False
+    addr = m.group()
+    if addr.endswith(":") and not addr.endswith("::"):
+        addr = addr[:-1]                              # “地址: 说明”里的冒号
+    if "::" not in addr:
+        addr = ":".join(addr.split(":")[:8])          # 第 9 段是端口
+    for a in (addr, addr.rpartition(":")[0]):         # 缩写地址后面直接跟五位端口时，去掉最后一段再认一次
+        try:
+            return ipaddress.IPv6Address(a).is_global
+        except ValueError:
+            continue
+    return False
 
 
 def findings(text, deny):
@@ -65,12 +95,8 @@ def findings(text, deny):
     for name, rule in RULES:
         if rule.search(text):
             yield name
-    for m in IPV6.finditer(text):
-        try:
-            if ipaddress.IPv6Address(m.group()).is_global:
-                yield "IPv6 地址"
-        except ValueError:
-            continue
+    if any(public_ipv6(text, m) for m in IPV6.finditer(text)):
+        yield "IPv6 地址"
     low = PUBLIC_WORDS.sub("", text).lower()
     if any(w in low for w in deny):
         yield "本地黑名单词"
@@ -106,23 +132,35 @@ def file_lines(paths, read=lambda p: Path(p).read_bytes()):
             yield f"{p}:{i}", line
 
 
-def history_lines(rev):
-    if git("cat-file", "-t", rev).strip() == "tag":
-        # 带说明的标签有自己的作者邮箱和说明，git log 只看得到它指向的提交
-        for line in git("cat-file", "tag", rev).splitlines():
-            yield f"标签 {rev[:7]}", line
-    revs = [rev, "^" + BASELINE, "--"]
+def history_lines(rev=None, name=""):
+    # 带说明的标签有自己的作者邮箱和说明，git log 只看得到它指向的提交
+    if rev:
+        refs = [f"{git('cat-file', '-t', rev).strip()} {git('rev-parse', rev).strip()} {name}"]
+    else:
+        # 旧标签早已公开，不排除会一直报；以后打在旧提交上的新标签、新分支名，靠推送前的检查拦
+        refs = git("for-each-ref", "--no-merged=" + BASELINE, "--format=%(objecttype) %(objectname) %(refname)").splitlines()
+    for ref in refs:
+        kind, sha, name = ref.split(" ", 2)
+        yield f"{sha[:7]} 的分支或标签名", name
+        if kind == "tag":
+            for line in git("cat-file", "tag", sha).splitlines():
+                yield f"标签 {sha[:7]}", line
+    revs = [rev or "--all", "^" + BASELINE, "--"]
+    # 参数写全，不受个人 git 配置影响：颜色、根提交、合并提交的显示方式、中文路径转义都会让内容查不到
+    log = ["-c", "log.showRoot=true", "-c", "core.quotePath=false", "log", "--no-color"]
+    # 只按换行切：splitlines() 遇到回车、换页也会切，切出来的后半行若以 - 开头，会被当成删除行跳过
     # 说明和改动分两次读：说明里也可能有以 - 或 diff --git 开头的行，混在一起会被当成改动而漏查
     sha = "?"
-    for line in git("log", "-s", "--format=%x00%h%x09%an <%ae> %cn <%ce>%n%B", *revs).splitlines():
+    for line in git(*log, "-s", "--format=%x00%h%x09%an <%ae> %cn <%ce>%n%B", *revs).split("\n"):
         if line.startswith("\0"):
             sha, who = line[1:].split("\t", 1)
             yield f"{sha} 作者", who
         else:
             yield f"{sha} 提交说明", line
     where = "?"
-    # -m：合并提交也逐个父提交展开，否则解决冲突时写进去的内容看不到
-    for line in git("log", "-p", "-m", "-U0", "--no-renames", "--no-textconv", "--format=%x00%h", *revs).splitlines():
+    # 合并提交也逐个父提交展开，否则解决冲突时写进去的内容看不到
+    patch = [*log, "-p", "--diff-merges=separate", "-U0", "--no-renames", "--no-textconv", "--format=%x00%h", *revs]
+    for line in git(*patch).split("\n"):
         if line.startswith("\0"):
             sha = line[1:]
             continue
@@ -136,7 +174,7 @@ def history_lines(rev):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group()
-    g.add_argument("--history", nargs="?", const="HEAD", metavar="提交")
+    g.add_argument("--history", nargs="*", metavar="提交")
     g.add_argument("--path", type=Path)
     a = ap.parse_args()
     deny = []
@@ -144,12 +182,14 @@ def main():
         deny = [w.strip().lower() for w in DENYLIST.read_text("utf-8").splitlines() if w.strip() and not w.startswith("#")]
     else:
         print("[注意] 没有本地黑名单，只做通用检查")
+    if a.history and len(a.history) > 2:
+        ap.error("--history 最多给一个提交和一个名字")
     if a.path:
         if not a.path.is_dir():
             ap.error(f"没有这个目录：{a.path}")
         lines = file_lines(sorted(p for p in a.path.rglob("*") if p.is_file() and ".git" not in p.parts))
-    elif a.history:
-        lines = history_lines(a.history)
+    elif a.history is not None:
+        lines = history_lines(*a.history)
     else:
         os.chdir(git("rev-parse", "--show-toplevel").strip())
         lines = file_lines((p for p in git("ls-files", "--cached", "-z").split("\0") if p), index_blob)

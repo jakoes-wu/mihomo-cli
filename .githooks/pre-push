@@ -1,8 +1,8 @@
 #!/bin/sh
-# 推送前隐私扫描：查将要推送的提交的内容、说明和作者。提交时只查了文件，说明里的内容要靠这一步。
+# 推送前隐私扫描：查将要推送的提交的内容、说明和作者，以及推到远端用的分支名、标签名。提交时只查了文件，说明里的内容要靠这一步。
 # 前置条件：python3；由 git 调用（标准输入是要推送的分支列表），启用方法见 pre-commit
 set -e
-while read -r _ sha _ _; do
+while read -r _ sha ref _; do
   # 全零表示删除远端分支，没有内容可查
-  case "$sha" in *[!0]*) python3 scripts/check_public.py --history "$sha" < /dev/null ;; esac
+  case "$sha" in *[!0]*) python3 scripts/check_public.py --history "$sha" "$ref" < /dev/null ;; esac
 done
